@@ -1,0 +1,9 @@
+{
+  "name": "long-tail-solana-pool-risk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Risk-scores Solana long-tail DEX pools from CoinGecko onchain data, with null-safe scoring.",
+  "scripts": { "test": "node --test tests/final.test.mjs" },
+  "license": "MIT"
+}

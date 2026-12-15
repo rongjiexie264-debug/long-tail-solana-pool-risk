@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long Tail — Solana Pool Risk Dashboard</title>
+<meta name="description" content="Risk-scores Solana long-tail DEX pools from CoinGecko onchain (GeckoTerminal) data, with null-safe scoring: missing data is never treated as zero.">
+<style>
+  :root{--bg:#0b0f14;--panel:#121922;--panel2:#0f151d;--line:#22303f;--text:#e6edf3;--muted:#8b9bab;--accent:#14f195;--accent2:#9945ff;--warn:#f5b544;--bad:#f5533d;--good:#14f195}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  header{padding:28px 20px 8px;max-width:1180px;margin:auto}
+  h1{margin:0;font-size:30px;letter-spacing:-.5px} h1 .grad{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--muted);max-width:820px;margin:8px 0 0}
+  main{max-width:1180px;margin:auto;padding:16px 20px 40px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:14px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .card .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+  .card .v{font-size:26px;font-weight:700;margin:2px 0}
+  .card .d{color:var(--muted);font-size:13px}
+  .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0 10px}
+  .tabs button,.bar>button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:999px;padding:7px 16px;cursor:pointer;font-size:14px}
+  .tabs button.on{background:var(--accent);color:#04150c;border-color:var(--accent);font-weight:700}
+  input[type=search]{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;min-width:190px}
+  label{color:var(--muted);font-size:13px}
+  #status{color:var(--muted);font-size:13px;margin-left:auto}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{padding:10px 12px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em;background:var(--panel2)}
+  td:first-child,th:first-child{text-align:left}
+  tr:last-child td{border-bottom:0}
+  .pool{font-weight:600}.dex{color:var(--muted);font-size:12px}
+  .badge{display:inline-block;min-width:64px;text-align:center;padding:2px 9px;border-radius:999px;font-weight:700;font-size:13px}
+  .b-low{background:rgba(20,241,149,.14);color:var(--good)} .b-mid{background:rgba(245,181,68,.15);color:var(--warn)}
+  .b-high{background:rgba(245,83,61,.16);color:var(--bad)} .b-na{background:#1c2733;color:var(--muted);font-weight:600}
+  .pos{color:var(--good)} .neg{color:var(--bad)} .na{color:var(--muted)}
+  section{margin-top:30px} h2{font-size:20px;margin:0 0 8px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+  code{background:#1a2531;padding:1px 6px;border-radius:6px;font-size:13px}
+  footer{max-width:1180px;margin:auto;padding:0 20px 34px;color:var(--muted);font-size:13px}
+  a{color:var(--accent)}
+  .demo-row{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+  .old{color:var(--bad);font-weight:700}.new{color:var(--good);font-weight:700}
+</style>
+</head>
+<body>
+<header>
+  <h1>Long Tail <span class="grad">Solana Pool Risk</span></h1>
+  <p class="sub">Most Solana pools are long-tail: thin liquidity, young age, one-sided flow. This dashboard risk-scores
+  trending and newly created Solana DEX pools from live CoinGecko onchain data — and treats missing data honestly:
+  a missing metric is <b>excluded</b>, never averaged in as zero, and a pool without enough data says
+  “Insufficient data” instead of showing a made-up score of 50.</p>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+
+  <div class="bar">
+    <div class="tabs">
+      <button id="tab-trending" class="on">Trending pools</button>
+      <button id="tab-new">New pools</button>
+    </div>
+    <input type="search" id="q" placeholder="Filter by token or DEX…" aria-label="Filter pools">
+    <label>Min liquidity $<input type="range" id="minliq" min="0" max="100000" step="5000" value="0"> <span id="minliq-v">0</span></label>
+    <button id="refresh">↻ Refresh</button>
+    <span id="status">Loading…</span>
+  </div>
+
+  <table aria-label="Solana pool risk table">
+    <thead><tr>
+      <th>Pool</th><th>Risk score</th><th>Liquidity</th><th>24h volume</th><th>Vol / Liq</th>
+      <th>24h change</th><th>Buys / Sells 24h</th><th>Pool age</th><th>FDV</th>
+    </tr></thead>
+    <tbody id="rows"><tr><td colspan="9" class="na">Fetching live pools…</td></tr></tbody>
+  </table>
+
+  <section>
+    <h2>How the risk score works</h2>
+    <div class="grid">
+      <div class="card"><div class="k">Five components</div>
+        <p>Liquidity depth (30%), volume-to-liquidity turnover (20%), buy/sell balance (20%),
+        24h price volatility (15%) and pool age (15%). Each component is scaled 0–100, higher = riskier.</p></div>
+      <div class="card"><div class="k">Missing data is not zero</div>
+        <p>Long-tail pools routinely lack FDV, volume or trade counts. Missing components are dropped and the
+        remaining weights renormalised. Below 50% weighted coverage the score is <code>null</code> and the UI shows
+        “Insufficient data” — never 0, never a default 50.</p></div>
+      <div class="card"><div class="k">Latest request wins</div>
+        <p>Switching tabs or refreshing aborts the in-flight request and tags every response with a request id.
+        A slow earlier response can never overwrite fresher data on screen.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Before / after: the three bugs this fixes</h2>
+    <div class="grid" id="bugdemo"></div>
+  </section>
+</main>
+<footer>
+  <p>Data by <a href="https://www.coingecko.com/en/api" rel="noopener">CoinGecko API</a> — onchain pool data via the
+  GeckoTerminal API (CoinGecko’s onchain product), network <code>solana</code>. Pool addresses link to
+  <a href="https://solscan.io" rel="noopener">Solscan</a>. Risk scores are a screening aid, not financial advice.</p>
+</footer>
+
+<script>
+"use strict";
+/* ---------- null-safe risk scoring (browser port of risk/risk-score.mjs) ---------- */
+function num(v){ if(v===null||v===undefined||v==="") return null; const n=Number(v); return Number.isFinite(n)?n:null; }
+function scoreRisk(components, minCoverage=0.5){
+  let wsum=0, wtot=0, acc=0;
+  for(const c of components){
+    if(!(c.weight>0)) continue;
+    wtot+=c.weight;
+    if(c.value===null||c.value===undefined||!Number.isFinite(c.value)) continue; // missing != 0
+    const v=Math.min(100,Math.max(0,c.value));
+    acc+=v*c.weight; wsum+=c.weight;
+  }
+  if(wtot===0||wsum/wtot<minCoverage) return null;                 // never a default 50
+  return acc/wsum;
+}
+function fmtScore(s){ return s===null ? "Insufficient data" : s.toFixed(1); }
+
+/* ---------- fetch guard: latest request wins (browser port of risk/fetchguard.mjs) ---------- */
+let reqSeq=0, inflight=null;
+async function guardedFetch(url){
+  const id=++reqSeq;
+  if(inflight) inflight.abort();
+  const ctl=new AbortController(); inflight=ctl;
+  const res=await fetch(url,{signal:ctl.signal,headers:{accept:"application/json"}});
+  if(id!==reqSeq) throw new Error("superseded");                    // stale response dropped
+  if(!res.ok) throw new Error("HTTP "+res.status);
+  const data=await res.json();
+  if(id!==reqSeq) throw new Error("superseded");
+  return data;
+}
+
+/* ---------- pool risk model ---------- */
+const clamp01=x=>Math.min(1,Math.max(0,x));
+function poolRisk(a){
+  const liq=num(a.reserve_in_usd), vol=num(a.volume_usd&&a.volume_usd.h24);
+  const chg=num(a.price_change_percentage&&a.price_change_percentage.h24);
+  const tx=a.transactions&&a.transactions.h24;
+  const buys=tx?num(tx.buys):null, sells=tx?num(tx.sells):null;
+  const created=a.pool_created_at?Date.parse(a.pool_created_at):NaN;
+  const ageH=Number.isFinite(created)?(Date.now()-created)/3.6e6:null;
+  const comps=[
+    {weight:30, value: liq===null?null:100*(1-clamp01(Math.log10(Math.max(liq,1))/6))},        // $1M+ -> ~0, $1k -> 50
+    {weight:20, value:(liq&&vol!==null)?100*clamp01((vol/Math.max(liq,1))/10):null},           // turnover >10x/day -> 100
+    {weight:20, value:(buys!==null&&sells!==null&&(buys+sells)>0)?100*clamp01(Math.abs(buys-sells)/(buys+sells)*1.6):null},
+    {weight:15, value: chg===null?null:100*clamp01(Math.abs(chg)/150)},                        // ±150%/day -> 100
+    {weight:15, value: ageH===null?null:100*(1-clamp01(Math.log10(Math.max(ageH,0.1)+1)/3))},  // ~40d+ -> ~0
+  ];
+  return {score:scoreRisk(comps), liq, vol, chg, buys, sells, ageH, fdv:num(a.fdv_usd)};
+}
+
+/* ---------- rendering ---------- */
+const $=id=>document.getElementById(id);
+const money=v=>v===null?"—":v>=1e6?"$"+(v/1e6).toFixed(2)+"M":v>=1e3?"$"+(v/1e3).toFixed(1)+"K":"$"+v.toFixed(0);
+const age=v=>v===null?"—":v<1?Math.round(v*60)+"m":v<48?v.toFixed(1)+"h":(v/24).toFixed(1)+"d";
+let pools=[], mode="trending";
+
+function badge(s){
+  if(s===null) return '<span class="badge b-na">Insufficient data</span>';
+  const cls=s<35?"b-low":s<65?"b-mid":"b-high";
+  return '<span class="badge '+cls+'">'+s.toFixed(1)+'</span>';
+}
+function render(){
+  const q=$("q").value.trim().toLowerCase(), minL=Number($("minliq").value);
+  $("minliq-v").textContent=minL.toLocaleString();
+  const rows=pools.filter(p=>(!q||(p.name+" "+p.dex).toLowerCase().includes(q))&&(p.r.liq===null||p.r.liq>=minL));
+  $("rows").innerHTML=rows.length?rows.map(p=>{
+    const r=p.r, ratio=(r.liq&&r.vol!==null)?(r.vol/r.liq).toFixed(2)+"×":"—";
+    const chg=r.chg===null?'<span class="na">—</span>':'<span class="'+(r.chg>=0?"pos":"neg")+'">'+(r.chg>=0?"+":"")+r.chg.toFixed(1)+'%</span>';
+    const bs=(r.buys===null||r.sells===null)?"—":r.buys.toLocaleString()+" / "+r.sells.toLocaleString();
+    return "<tr><td><span class='pool'>"+p.name+"</span> <span class='dex'>"+p.dex+
+      " · <a href='https://solscan.io/account/"+p.address+"' rel='noopener'>"+p.address.slice(0,4)+"…"+p.address.slice(-4)+"</a></span></td>"+
+      "<td>"+badge(r.score)+"</td><td>"+money(r.liq)+"</td><td>"+money(r.vol)+"</td><td>"+ratio+"</td><td>"+chg+
+      "</td><td>"+bs+"</td><td>"+age(r.ageH)+"</td><td>"+money(r.fdv)+"</td></tr>";
+  }).join(""):'<tr><td colspan="9" class="na">No pools match the filter.</td></tr>';
+
+  const liqs=pools.map(p=>p.r.liq).filter(v=>v!==null).sort((a,b)=>a-b);
+  const med=liqs.length?liqs[Math.floor(liqs.length/2)]:null;
+  const thin=pools.filter(p=>p.r.liq!==null&&p.r.liq<10000).length;
+  const scored=pools.filter(p=>p.r.score!==null);
+  const high=scored.filter(p=>p.r.score>=65).length;
+  const sellHeavy=pools.filter(p=>p.r.buys!==null&&p.r.sells!==null&&p.r.sells>p.r.buys*1.2).length;
+  $("cards").innerHTML=[
+    ["Pools scanned",pools.length,(mode==="trending"?"Trending":"New")+" Solana pools, live"],
+    ["Median liquidity",money(med),"Half of these pools are thinner than this"],
+    ["Thin pools (<$10K)",thin+" / "+pools.length,"A single modest sell can move these prices"],
+    ["High risk (≥65)",high+" / "+scored.length,"Scored pools only; missing data is excluded, not zeroed"],
+    ["Sell-heavy flow",sellHeavy+" pools","Sells exceed buys by >20% in 24h"],
+  ].map(c=>'<div class="card"><div class="k">'+c[0]+'</div><div class="v">'+c[1]+'</div><div class="d">'+c[2]+"</div></div>").join("");
+}
+
+async function load(){
+  $("status").textContent="Loading…";
+  const url="https://api.geckoterminal.com/api/v2/networks/solana/"+(mode==="trending"?"trending_pools":"new_pools")+"?page=1";
+  try{
+    const data=await guardedFetch(url);
+    pools=(data.data||[]).map(d=>({
+      name:d.attributes.name||"—", address:d.attributes.address||"",
+      dex:(d.relationships&&d.relationships.dex&&d.relationships.dex.data&&d.relationships.dex.data.id)||"",
+      r:poolRisk(d.attributes),
+    })).sort((a,b)=>(b.r.score??-1)-(a.r.score??-1));
+    $("status").textContent="Live · CoinGecko onchain data · "+new Date().toLocaleTimeString();
+  }catch(e){
+    if(e.name==="AbortError"||e.message==="superseded") return;   // a newer request owns the screen
+    pools=(SAMPLE[mode]||SAMPLE.trending).map(d=>({name:d.name,address:d.address,dex:d.dex,r:poolRisk(d)}))
+                .sort((a,b)=>(b.r.score??-1)-(a.r.score??-1));
+    $("status").textContent="Live API unreachable — showing snapshot captured 2026-12-15";
+  }
+  render();
+}
+
+/* labelled fallback snapshot captured 2026-12-15 from the live API; used only if the live fetch fails */
+const SAMPLE={"trending":[{"name":"TWO / SOL","dex":"pumpswap","address":"HdngvFTYVLFETcmv5ND3G3upH4yNR5r6NLyFUJtYD5mo","reserve_in_usd":"154427.7609","volume_usd":{"h24":"1828893.69197972"},"price_change_percentage":{"h24":"60.441"},"transactions":{"h24":{"buys":11412,"sells":10127,"buyers":3631,"sellers":3087,"unique_traders":5148}},"pool_created_at":"2026-12-09T12:10:13Z","fdv_usd":"3013617.40964861"},{"name":"SKYNET / ANTHRP","dex":"raydium","address":"FVGTd1d9B14Pru6siQvPaHtAp1qmDKjthZgK6aBoU5r9","reserve_in_usd":"92032.0104","volume_usd":{"h24":"918569.605837181"},"price_change_percentage":{"h24":"200.364"},"transactions":{"h24":{"buys":7228,"sells":5364,"buyers":2191,"sellers":1669,"unique_traders":2910}},"pool_created_at":"2026-09-09T15:28:39Z","fdv_usd":"880757.481097508"},{"name":"AgenC / SOL","dex":"pumpswap","address":"BUMh6YebpBvAh4by4oTGJUvzQ9CvH6dqPgrZvXFDMwC1","reserve_in_usd":"182829.6225","volume_usd":{"h24":"662814.662750287"},"price_change_percentage":{"h24":"-5.916"},"transactions":{"h24":{"buys":11934,"sells":4983,"buyers":2706,"sellers":1733,"unique_traders":3381}},"pool_created_at":"2026-05-01T00:05:27Z","fdv_usd":"2485515.43462749"},{"name":"BROK / WBTC","dex":"pumpswap","address":"2hAZAsB63kGThF2BvhoMxoSUGWk8mvkdWudVXGNLLKQ4","reserve_in_usd":"99325.824","volume_usd":{"h24":"1311274.97038601"},"price_change_percentage":{"h24":"-24.457"},"transactions":{"h24":{"buys":6851,"sells":6193,"buyers":2576,"sellers":2613,"unique_traders":4005}},"pool_created_at":"2026-12-12T08:11:11Z","fdv_usd":"973351.736367746"},{"name":"Punch / SOL","dex":"pumpswap","address":"A6KHMiFzn9AM7VKBtVP4fZNY9bCo2jP63R9dphaW1vrq","reserve_in_usd":"264255.359","volume_usd":{"h24":"1182773.5713809"},"price_change_percentage":{"h24":"-31.324"},"transactions":{"h24":{"buys":6069,"sells":4579,"buyers":1769,"sellers":1851,"unique_traders":2681}},"pool_created_at":"2026-02-05T09:01:05Z","fdv_usd":"1457410.88485059"},{"name":"ORDILINK / WBTC","dex":"pumpswap","address":"52Kh39tk2Y6vSEg4L74vM67gBuh1ox2jp4MnPhrzcvPW","reserve_in_usd":"29901.4454","volume_usd":{"h24":"492801.643584394"},"price_change_percentage":{"h24":"-56.443"},"transactions":{"h24":{"buys":3988,"sells":3492,"buyers":1266,"sellers":1516,"unique_traders":1989}},"pool_created_at":"2026-12-13T16:40:45Z","fdv_usd":"101526.321354088"},{"name":"WEIGHTS / SOL","dex":"pumpswap","address":"54NzyRGco2qrCMkXEvMDeNwprTPGfTL1bn8xN532tcWs","reserve_in_usd":"31378.6009","volume_usd":{"h24":"2519822.06087025"},"price_change_percentage":{"h24":"-33.236"},"transactions":{"h24":{"buys":44939,"sells":31311,"buyers":8845,"sellers":7751,"unique_traders":10392}},"pool_created_at":"2026-12-14T03:06:36Z","fdv_usd":"159665.47116215"},{"name":"TRUMP / USDC","dex":"meteora","address":"3C5YE97HADPDxZehYq9Cis8AXr9aNyrUsczKzE1nDbW9","reserve_in_usd":"3053844.7923","volume_usd":{"h24":"2627668.93892357"},"price_change_percentage":{"h24":"-5.42"},"transactions":{"h24":{"buys":4166,"sells":4310,"buyers":328,"sellers":337,"unique_traders":534}},"pool_created_at":"2025-01-18T06:53:58Z","fdv_usd":"720554096.804823"},{"name":"snowball / SOL","dex":"pumpswap","address":"4KfHWqcSJWsrTq19FLzFYm3cGN4oASAj7ZCiUoFx16KS","reserve_in_usd":"115063.8371","volume_usd":{"h24":"439508.323515282"},"price_change_percentage":{"h24":"19.827"},"transactions":{"h24":{"buys":4226,"sells":3868,"buyers":1024,"sellers":1102,"unique_traders":1443}},"pool_created_at":"2025-12-18T17:58:34Z","fdv_usd":"514987.517752054"},{"name":"BCAT / WBTC","dex":"pumpswap","address":"D7CrHftnEq3JtXpjYy3LecWYaDp514vEEH7NUUnpxay9","reserve_in_usd":"31674.4689","volume_usd":{"h24":"493004.02932689"},"price_change_percentage":{"h24":"-38.9"},"transactions":{"h24":{"buys":3901,"sells":3041,"buyers":1210,"sellers":1106,"unique_traders":1489}},"pool_created_at":"2026-12-11T16:08:29Z","fdv_usd":"122424.384659382"},{"name":"ACT / SOL","dex":"raydium","address":"B4PHSkL6CeZbxVqm1aUPQuVpc5ERFcaZj7u9dhtphmVX","reserve_in_usd":"910578.7072","volume_usd":{"h24":"1647718.64771069"},"price_change_percentage":{"h24":"-37.312"},"transactions":{"h24":{"buys":10155,"sells":10029,"buyers":510,"sellers":411,"unique_traders":612}},"pool_created_at":"2024-10-19T11:36:39Z","fdv_usd":"6679659.48605297"},{"name":"Inscribe / SOL","dex":"pumpswap","address":"CxrtoiaJSfZTzMHh41VkjprgYZFhegiiJ4chCEdXYP7q","reserve_in_usd":"5848.1674","volume_usd":{"h24":"1340930.12372437"},"price_change_percentage":{"h24":"-51.552"},"transactions":{"h24":{"buys":21444,"sells":17043,"buyers":4832,"sellers":4430,"unique_traders":5402}},"pool_created_at":"2026-12-14T12:12:55Z","fdv_usd":"9452.983454"},{"name":"PENGUIN / SOL","dex":"pumpswap","address":"DRAf8QxQY86h7yeHdo9GytXAF6GoTTT8oZjknwXV6dCS","reserve_in_usd":"157584.3045","volume_usd":{"h24":"572009.228553274"},"price_change_percentage":{"h24":"-41.84"},"transactions":{"h24":{"buys":4065,"sells":3132,"buyers":1244,"sellers":1137,"unique_traders":1628}},"pool_created_at":"2026-01-16T19:29:12Z","fdv_usd":"848710.864983969"},{"name":"ETCHY / SOL","dex":"meteora","address":"3AVWFgZ2urZH62b7Lh7nSGjgymrmdb8N9LELvJ6vDmoN","reserve_in_usd":"244030.8638","volume_usd":{"h24":"1057706.38292561"},"price_change_percentage":{"h24":"-24.703"},"transactions":{"h24":{"buys":4223,"sells":3008,"buyers":1777,"sellers":1400,"unique_traders":2350}},"pool_created_at":"2026-11-20T20:35:34Z","fdv_usd":"5241349.18482818"},{"name":"ORDYNALS / SOL","dex":"meteora-damm-v2","address":"F7X3U5Ado4NUaU6shMQLbx8VsRX8zPaJw4ADrVZMN11","reserve_in_usd":"20357.484","volume_usd":{"h24":"1423477.79590127"},"price_change_percentage":{"h24":"303.967"},"transactions":{"h24":{"buys":16698,"sells":13957,"buyers":3974,"sellers":3229,"unique_traders":4768}},"pool_created_at":"2026-12-14T13:24:28Z","fdv_usd":"101164.6125"},{"name":"Vibed / GLDx","dex":"pumpswap","address":"7QGTzqKL5R8F1z8iiN9YgCPBfv6pMxP8SxF74y5Sj3Xf","reserve_in_usd":"47532.7787","volume_usd":{"h24":"337718.235489271"},"price_change_percentage":{"h24":"377.277"},"transactions":{"h24":{"buys":13957,"sells":5489,"buyers":3202,"sellers":2582,"unique_traders":3484}},"pool_created_at":"2026-12-13T14:54:43Z","fdv_usd":"267365.219789179"},{"name":"FLOAT / SOL","dex":"raydium","address":"FJk9sajdc2Q4heRPPu3yLzkmf2ZByZkpiHQLv9e2bn5A","reserve_in_usd":"171086.4188","volume_usd":{"h24":"150502.221541964"},"price_change_percentage":{"h24":"-30.817"},"transactions":{"h24":{"buys":855,"sells":519,"buyers":358,"sellers":299,"unique_traders":521}},"pool_created_at":"2026-10-28T22:15:43Z","fdv_usd":"969817.075640951"},{"name":"USELESS / SOL","dex":"raydium","address":"Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp","reserve_in_usd":"2140605.7275","volume_usd":{"h24":"669650.602486799"},"price_change_percentage":{"h24":"-2.97"},"transactions":{"h24":{"buys":2129,"sells":2161,"buyers":157,"sellers":203,"unique_traders":283}},"pool_created_at":"2026-05-01T00:03:14Z","fdv_usd":"76842859.9679239"},{"name":"CLAUDIA / SOL","dex":"pumpswap","address":"Fe7bpDYCs74GqiCUF14HwgUMToPKV1d9mDYVX5BTohFr","reserve_in_usd":"468132.8145","volume_usd":{"h24":"719542.928368356"},"price_change_percentage":{"h24":"-15.75"},"transactions":{"h24":{"buys":3644,"sells":3364,"buyers":982,"sellers":1042,"unique_traders":1555}},"pool_created_at":"2026-10-07T01:44:30Z","fdv_usd":"10153553.0230363"},{"name":"BDOG / WBTC","dex":"pumpswap","address":"37s7buoxFucBkXhBUVAkmQsHbeFWr89prKguytrRnb1B","reserve_in_usd":"36534.0002","volume_usd":{"h24":"1532073.31152936"},"price_change_percentage":{"h24":"224.479"},"transactions":{"h24":{"buys":17096,"sells":13162,"buyers":4428,"sellers":3700,"unique_traders":4793}},"pool_created_at":"2026-12-14T15:19:17Z","fdv_usd":"168982.5181"}],"new":[{"name":"att / SOL","dex":"pump-fun","address":"2Msc7TURdenQvSnYg9o27G1gezh8H9gpKBKDu3HzotE4","reserve_in_usd":"2433.7473","volume_usd":{"h24":"68.540296896"},"price_change_percentage":{"h24":"132.847"},"transactions":{"h24":{"buys":17,"sells":12,"buyers":7,"sellers":5,"unique_traders":7}},"pool_created_at":"2026-12-15T05:46:00Z","fdv_usd":"7201.025848"},{"name":"Inusurance / SOL","dex":"pump-fun","address":"DobL4jy1SpZqzZMf5xFNMbe796G88wodGrTMWp7toKJd","reserve_in_usd":"2063.88628491138","volume_usd":{"h24":"302.2966059155"},"price_change_percentage":{"h24":"39.222"},"transactions":{"h24":{"buys":12,"sells":4,"buyers":11,"sellers":3,"unique_traders":14}},"pool_created_at":"2026-12-15T05:45:50Z","fdv_usd":"2097.049497"},{"name":"STENKS / SOL","dex":"pump-fun","address":"GpNkcnsVGFAfBpM3QQrsfPYZibqG2KiLJSUq32QDsBQW","reserve_in_usd":"2194.4626","volume_usd":{"h24":"88.4539379023"},"price_change_percentage":{"h24":"25.766"},"transactions":{"h24":{"buys":7,"sells":5,"buyers":2,"sellers":2,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:49Z","fdv_usd":"3935.479354"},{"name":"SXSN / SOL","dex":"pump-fun","address":"8QAzR5mET41Rze6mQaPtyFmwGUnTVpBymoMJvrSNibg","reserve_in_usd":"1630.0358","volume_usd":{"h24":"53.9179628865"},"price_change_percentage":{"h24":"-16.371"},"transactions":{"h24":{"buys":14,"sells":13,"buyers":2,"sellers":2,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:44Z","fdv_usd":"2599.634206"},{"name":"ULTRA / SOL","dex":"pump-fun","address":"6TeKfU4FKQWPqtii1iro2rWLsS6vTLHuv9neb5NhuJNz","reserve_in_usd":"1055.6744","volume_usd":{"h24":"20.8035504826"},"price_change_percentage":{"h24":"-21.229"},"transactions":{"h24":{"buys":3,"sells":3,"buyers":3,"sellers":2,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:41Z","fdv_usd":"2471.78151"},{"name":"ORDILINK / SOL","dex":"pump-fun","address":"9W1gtai8URQXnM8RPDS6s9aA1govZSPqgSfDdsPBWxoY","reserve_in_usd":"2691.0189","volume_usd":{"h24":"1301.8070116657"},"price_change_percentage":{"h24":"-4.136"},"transactions":{"h24":{"buys":32,"sells":11,"buyers":24,"sellers":11,"unique_traders":26}},"pool_created_at":"2026-12-15T05:45:41Z","fdv_usd":"4152.403946"},{"name":"SXSN / SOL","dex":"pump-fun","address":"Fy34mLbd9k6AnUYgYAUgkhvwgiGTbC5nHyEHHHBSRkiL","reserve_in_usd":"374.5924","volume_usd":{"h24":"35.9359065168"},"price_change_percentage":{"h24":"-69.904"},"transactions":{"h24":{"buys":8,"sells":12,"buyers":5,"sellers":4,"unique_traders":5}},"pool_created_at":"2026-12-15T05:45:39Z","fdv_usd":"930.8130348"},{"name":"DOG / SOL","dex":"pump-fun","address":"E4E2wy7SaPME3efKnwUUWPfo5SDUPfTNoruTwmu7fhj6","reserve_in_usd":"173.8882","volume_usd":{"h24":"35.1560953664"},"price_change_percentage":{"h24":"-87.885"},"transactions":{"h24":{"buys":11,"sells":15,"buyers":4,"sellers":2,"unique_traders":4}},"pool_created_at":"2026-12-15T05:45:38Z","fdv_usd":"374.2309448"},{"name":"up / SOL","dex":"pump-fun","address":"H3863ujMXHxHuFxjoNmDjRJDnHGLHXPVcXKjBK9CmtVH","reserve_in_usd":"399.7307","volume_usd":{"h24":"1039.0235968909"},"price_change_percentage":{"h24":"-78.506"},"transactions":{"h24":{"buys":70,"sells":49,"buyers":13,"sellers":11,"unique_traders":13}},"pool_created_at":"2026-12-15T05:45:34Z","fdv_usd":"664.1312106"},{"name":"MONY / SOL","dex":"pump-fun","address":"F154ZNVvtGeKNPinHVuEcP1gA27G9nHH1BAxGiASibZM","reserve_in_usd":"1014.8216","volume_usd":{"h24":"16.0080716188"},"price_change_percentage":{"h24":"-17.285"},"transactions":{"h24":{"buys":3,"sells":4,"buyers":2,"sellers":2,"unique_traders":2}},"pool_created_at":"2026-12-15T05:45:31Z","fdv_usd":"2558.217804"},{"name":"USMS / SOL","dex":"pump-fun","address":"87256NDWDMsQZM98uD2oKjqoSetGRD8iJzYpwK8puqt7","reserve_in_usd":"180.8712","volume_usd":{"h24":"30.9967960704"},"price_change_percentage":{"h24":"-84.786"},"transactions":{"h24":{"buys":8,"sells":21,"buyers":3,"sellers":3,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:29Z","fdv_usd":"453.4807772"},{"name":"cope / SOL","dex":"pump-fun","address":"2vNZadTzQj42NaWZRQXVEzx9L26UTLpJZMGPMsBXc6jz","reserve_in_usd":"93.3106","volume_usd":{"h24":"239.0501949445"},"price_change_percentage":{"h24":"-96.371"},"transactions":{"h24":{"buys":34,"sells":38,"buyers":9,"sellers":6,"unique_traders":9}},"pool_created_at":"2026-12-15T05:45:26Z","fdv_usd":"112.25400094"},{"name":"AGC / SOL","dex":"pump-fun","address":"5Ej4XVQqLb48Z8nf1kbrNhwoaYZGfCRcSH2DFtyXbsgq","reserve_in_usd":"105.8064","volume_usd":{"h24":"491.8338919777"},"price_change_percentage":{"h24":"-92.779"},"transactions":{"h24":{"buys":19,"sells":23,"buyers":4,"sellers":4,"unique_traders":4}},"pool_created_at":"2026-12-15T05:45:22Z","fdv_usd":"253.9023304"},{"name":"Anthropic / SOL","dex":"pump-fun","address":"6eVge1FYvgwGg4DvPoTViRobk6FxotsBTpDuNifUmXuT","reserve_in_usd":"1213.3495","volume_usd":{"h24":"2311.0665980539"},"price_change_percentage":{"h24":"-8.278"},"transactions":{"h24":{"buys":20,"sells":19,"buyers":8,"sellers":7,"unique_traders":8}},"pool_created_at":"2026-12-15T05:45:17Z","fdv_usd":"3298.437246"},{"name":"BurnAPuss / SOL","dex":"pump-fun","address":"CkvztGcGLa1cPTrN2giSUYcyF2H4oaBZ6QFPX2zcdSu","reserve_in_usd":"1569.0635","volume_usd":{"h24":"82.1749627345"},"price_change_percentage":{"h24":"9.58"},"transactions":{"h24":{"buys":14,"sells":17,"buyers":3,"sellers":3,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:15Z","fdv_usd":"3386.314018"},{"name":"lptp / SOL","dex":"pump-fun","address":"5RWQizPBZP5TnrEXwTra7MUQSXmU1DZScbQxUk1zTddo","reserve_in_usd":"813.7439","volume_usd":{"h24":"129.2125531671"},"price_change_percentage":{"h24":"-81.858"},"transactions":{"h24":{"buys":26,"sells":22,"buyers":2,"sellers":2,"unique_traders":2}},"pool_created_at":"2026-12-15T05:45:13Z","fdv_usd":"563.6895098"},{"name":"FLIP RESET / SOL","dex":"pump-fun","address":"HKLCapZWpy2Qu4Rd3Kt7NFpjuqpWfnmy1izyugVgqS8B","reserve_in_usd":"2872.6815","volume_usd":{"h24":"23.0059302025"},"price_change_percentage":{"h24":"201.533"},"transactions":{"h24":{"buys":8,"sells":3,"buyers":2,"sellers":2,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:12Z","fdv_usd":"9310.003418"},{"name":"$AURA / SOL","dex":"pump-fun","address":"55MYUeHt8iCznqGhPErkJjxyFY36Tbbmy3PUtDsHrtbD","reserve_in_usd":"3056.8902","volume_usd":{"h24":"27.8440838794"},"price_change_percentage":{"h24":"150.4"},"transactions":{"h24":{"buys":6,"sells":1,"buyers":3,"sellers":1,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:11Z","fdv_usd":"7742.714522"},{"name":"FOMOCAT / SOL","dex":"pump-fun","address":"Gfrr7jp3wLTAptthtw34xWwDVZ2X4pS1ZF7b7eLQbPCj","reserve_in_usd":"1371.8768","volume_usd":{"h24":"28.94319385"},"price_change_percentage":{"h24":"12.301"},"transactions":{"h24":{"buys":14,"sells":5,"buyers":5,"sellers":3,"unique_traders":5}},"pool_created_at":"2026-12-15T05:45:05Z","fdv_usd":"3468.747252"},{"name":"hopxmas / SOL","dex":"pump-fun","address":"AFLPBU9aUoNZSwdvYEL78h4S3sMfN5E83NY46T6it7TW","reserve_in_usd":"1233.215","volume_usd":{"h24":"6.9439973285"},"price_change_percentage":{"h24":"0.663"},"transactions":{"h24":{"buys":4,"sells":0,"buyers":3,"sellers":0,"unique_traders":3}},"pool_created_at":"2026-12-15T05:45:03Z","fdv_usd":"1554.936967"}]};
+
+/* ---------- before/after bug demo ---------- */
+(function(){
+  const comps=[{weight:50,value:80},{weight:50,value:null}];
+  const oldAvg=(80+0)/2;                                   // bug 1: null counted as 0
+  const newAvg=scoreRisk(comps);
+  const sparse=[{weight:30,value:null},{weight:20,value:null},{weight:20,value:70},{weight:15,value:null},{weight:15,value:null}];
+  $("bugdemo").innerHTML=[
+    ["Bug 1 — null counted as 0","Components 80 and missing.",
+     "Old average: <span class='old'>"+oldAvg.toFixed(1)+"</span> (missing treated as 0)",
+     "Fixed: <span class='new'>"+fmtScore(newAvg)+"</span> (missing excluded, weights renormalised)"],
+    ["Bug 2 — fake score of 50","Only 20% of the weighted data is present.",
+     "Old UI: <span class='old'>50</span> (hard-coded fallback)",
+     "Fixed: <span class='new'>"+fmtScore(scoreRisk(sparse))+"</span> (honest about coverage)"],
+    ["Bug 3 — slow request overwrites fresh data","Switch Trending → New pools quickly above.",
+     "Old UI: whichever response landed last won, even if stale",
+     "Fixed: <span class='new'>latest request wins</span> (abort + request-id guard)"],
+  ].map(c=>'<div class="card"><div class="k">'+c[0]+'</div><p>'+c[1]+"</p><p>"+c[2]+"</p><p>"+c[3]+"</p></div>").join("");
+})();
+
+$("tab-trending").onclick=()=>{mode="trending";$("tab-trending").classList.add("on");$("tab-new").classList.remove("on");load();};
+$("tab-new").onclick=()=>{mode="new";$("tab-new").classList.add("on");$("tab-trending").classList.remove("on");load();};
+$("refresh").onclick=load;
+$("q").oninput=render; $("minliq").oninput=render;
+load();
+</script>
+</body>
+</html>
